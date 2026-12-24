@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# ScriptVersion: 1.2
+# ScriptVersion: 1.2.1
 <#
  Set-LockScreenInfo.ps1
  Builds a lock screen image from the logged-in user's desktop wallpaper plus a service desk
@@ -11,6 +11,28 @@ param([switch]$Install)
 # ---- Set these ----
 $Phone  = '1800 888 888'
 $Portal = 'help.yourorg.com.au'   # <-- your portal URL
+
+# One switch per line on the lock screen. $false hides that line. IP address and SSID are off by default.
+$Show = @{
+    # Left side
+    DeskLabel     = $true   # "IT SERVICE DESK"
+    Heading       = $true   # "Need help?"
+    Phone         = $true   # "Call <phone>"
+    Portal        = $true   # "Portal <url>"
+    # Cards ($false removes the whole card, including its sub-text)
+    ComputerName  = $true
+    IPAddress     = $false  # off by default: visible to anyone at the locked PC
+    SignedInAs    = $true
+    FreeDisk      = $true
+    Uptime        = $true
+    # Sub-text lines ($false keeps the card and hides only its small line)
+    ADDescription = $true   # under Computer Name
+    NetworkType   = $true   # under IP Address: LAN / WLAN
+    SSID          = $false  # off by default: Wi-Fi name after "WLAN - " (needs IPAddress and NetworkType)
+    Domain        = $true   # under Signed In As
+    DiskDetail    = $true   # under Free Disk Space: "of X GB (Y% free)"
+    BootTime      = $true   # under Uptime: "Since ..."
+}
 # -------------------
 
 $OutDir = 'C:\ProgramData\LockInfo'
@@ -49,14 +71,14 @@ function Get-NetworkInfo {
               ($na.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11')
     if ($isWifi) {
         $info.Type = 'WLAN'
-        try {
+        if ($Show.NetworkType -and $Show.SSID) { try {
             $blocks = (netsh wlan show interfaces) -join "`n" -split "(?m)^\s*$" | Where-Object { $_ -match 'SSID' }
             foreach ($b in $blocks) {
                 $name = if ($b -match '(?m)^\s*Name\s*:\s*(.+?)\s*$') { $Matches[1] } else { '' }
                 $ssid = if ($b -match '(?m)^\s*SSID\s*:\s*(.+?)\s*$') { $Matches[1] } else { '' }
                 if ($ssid -and ($name -eq $cfg.InterfaceAlias -or -not $info.SSID)) { $info.SSID = $ssid }
             }
-        } catch {}
+        } catch {} }
     } else {
         $info.Type = 'LAN'
     }
@@ -71,7 +93,7 @@ function Get-LockFacts {
 
     # AD computer object description (ADSI - no RSAT needed). Empty if not on domain/unreachable
     $location = ''
-    if ($cs.PartOfDomain) {
+    if ($Show.ComputerName -and $Show.ADDescription -and $cs.PartOfDomain) {
         try {
             $f = [adsisearcher]"(&(objectCategory=computer)(sAMAccountName=$env:COMPUTERNAME`$))"
             $f.PropertiesToLoad.Add('description') | Out-Null
@@ -83,7 +105,7 @@ function Get-LockFacts {
         } catch {}
     }
 
-    $net = Get-NetworkInfo
+    $net = if ($Show.IPAddress) { Get-NetworkInfo } else { [pscustomobject]@{ IP = $null; Type = ''; SSID = '' } }
     $netText = switch ($net.Type) {
         'WLAN'  { if ($net.SSID) { "WLAN - $($net.SSID)" } else { 'WLAN' } }
         'LAN'   { 'LAN' }
@@ -158,12 +180,14 @@ $sf = New-Object Drawing.StringFormat
 $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
 
 # ---- Left: service desk ----
-$lx = 60 * $s; $ly = 280 * $s
-$g.DrawString('IT SERVICE DESK', (New-Font 'Segoe UI Semibold' 18), $bAcc,   $lx, $ly)
-$g.DrawString('Need help?',      (New-Font 'Segoe UI Semibold' 80), $bWhite, $lx - 4*$s, $ly + 28*$s)
-$g.DrawString("Call $Phone",     (New-Font 'Segoe UI Semibold' 36), $bAcc,   $lx, $ly + 140*$s)
-$g.DrawString('Portal',          (New-Font 'Segoe UI' 20),          $bGrey,  $lx, $ly + 200*$s)
-$g.DrawString($Portal,           (New-Font 'Segoe UI Semibold' 22), $bWhite, $lx + 80*$s, $ly + 197*$s)
+$lx = 60 * $s; $ly = 280 * $s   # $ly moves down only for lines that are shown, so there are no gaps
+if ($Show.DeskLabel) { $g.DrawString('IT SERVICE DESK', (New-Font 'Segoe UI Semibold' 18), $bAcc,   $lx, $ly);       $ly += 28*$s }
+if ($Show.Heading)   { $g.DrawString('Need help?',      (New-Font 'Segoe UI Semibold' 80), $bWhite, $lx - 4*$s, $ly); $ly += 112*$s }
+if ($Show.Phone)     { $g.DrawString("Call $Phone",     (New-Font 'Segoe UI Semibold' 36), $bAcc,   $lx, $ly);       $ly += 60*$s }
+if ($Show.Portal) {
+    $g.DrawString('Portal', (New-Font 'Segoe UI' 20),          $bGrey,  $lx, $ly)
+    $g.DrawString($Portal,  (New-Font 'Segoe UI Semibold' 22), $bWhite, $lx + 80*$s, $ly - 3*$s)
+}
 
 # ---- Right: info cards ----
 function New-RoundRect($x,$y,$w,$h,$r) {
@@ -172,14 +196,13 @@ function New-RoundRect($x,$y,$w,$h,$r) {
     $p.AddArc($x+$w-$d,$y+$h-$d,$d,$d,0,90); $p.AddArc($x,$y+$h-$d,$d,$d,90,90)
     $p.CloseFigure(); $p
 }
-# Leading commas keep each card as its own array (prevents flattening)
-$cards = @(
-    ,@('COMPUTER NAME',   $facts.ComputerName, $facts.Location)
-    ,@('IP ADDRESS',      $facts.IPAddress,    $facts.NetworkType)
-    ,@('SIGNED IN AS',    $facts.SignedInAs,   $facts.Domain)
-    ,@('FREE DISK SPACE', $facts.FreeDisk,     $facts.DiskSub)
-    ,@('UPTIME',          $facts.Uptime,       "Since $($facts.BootTime)")
-)
+# Label, value, sub-text. A List keeps each card as its own array (prevents flattening)
+$cards = [System.Collections.Generic.List[object]]::new()
+if ($Show.ComputerName) { $cards.Add(@('COMPUTER NAME',   $facts.ComputerName, $(if ($Show.ADDescription) { $facts.Location }))) }
+if ($Show.IPAddress)    { $cards.Add(@('IP ADDRESS',      $facts.IPAddress,    $(if ($Show.NetworkType)   { $facts.NetworkType }))) }
+if ($Show.SignedInAs)   { $cards.Add(@('SIGNED IN AS',    $facts.SignedInAs,   $(if ($Show.Domain)        { $facts.Domain }))) }
+if ($Show.FreeDisk)     { $cards.Add(@('FREE DISK SPACE', $facts.FreeDisk,     $(if ($Show.DiskDetail)    { $facts.DiskSub }))) }
+if ($Show.Uptime)       { $cards.Add(@('UPTIME',          $facts.Uptime,       $(if ($Show.BootTime)      { "Since $($facts.BootTime)" }))) }
 $cw = [Math]::Min(340*$s, $W*0.26); $ch = 84*$s; $gap = 14*$s
 $cx = $W - $cw - [Math]::Max(30*$s, $W*0.02)
 $cy = ($H - ($cards.Count*$ch + ($cards.Count-1)*$gap)) / 2

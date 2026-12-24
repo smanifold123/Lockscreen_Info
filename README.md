@@ -2,7 +2,7 @@
 
 Generates a Windows 11 lock screen image from the signed-in user's desktop wallpaper, overlaid with a service desk block (phone and portal) and live info cards. A SYSTEM scheduled task refreshes it every 15 minutes.
 
-**Info cards:** computer name (with AD computer description), IP address (LAN, or WLAN with SSID), signed-in user (username only, with the domain as sub-text; sub-text hidden if the PC isn't domain-joined), free disk space, uptime.
+**Info cards:** computer name (with AD computer description), IP address (hidden by default; LAN, or WLAN with optional SSID), signed-in user (username only, with the domain as sub-text; sub-text hidden if the PC isn't domain-joined), free disk space, uptime. Every line can be switched on or off, see Configure.
 
 **Service desk phone:** 1800 888 888 (set via `$Phone`).
 
@@ -14,6 +14,7 @@ Generates a Windows 11 lock screen image from the signed-in user's desktop wallp
 | `Source/Uninstall.ps1` | Removes the task, policy/CSP values and files |
 | `Intune/Detection-Script.ps1` | Intune custom detection rule (paste into console) |
 | `Intune/Requirement-Script.ps1` | Optional Intune requirement rule (paste into console) |
+| `CHANGELOG.md` | Release history |
 
 Only the `Source` folder is packaged. The `Intune` scripts are pasted into the Intune console.
 
@@ -24,13 +25,42 @@ Edit the top of `Set-LockScreenInfo.ps1`:
 ```powershell
 $Phone  = '1800 888 888'
 $Portal = 'help.yourorg.com.au'
+
+$Show = @{
+    # Left side
+    DeskLabel     = $true   # "IT SERVICE DESK"
+    Heading       = $true   # "Need help?"
+    Phone         = $true   # "Call <phone>"
+    Portal        = $true   # "Portal <url>"
+    # Cards ($false removes the whole card, including its sub-text)
+    ComputerName  = $true
+    IPAddress     = $false  # off by default: visible to anyone at the locked PC
+    SignedInAs    = $true
+    FreeDisk      = $true
+    Uptime        = $true
+    # Sub-text lines ($false keeps the card and hides only its small line)
+    ADDescription = $true   # under Computer Name
+    NetworkType   = $true   # under IP Address: LAN / WLAN
+    SSID          = $false  # off by default: Wi-Fi name after "WLAN - " (needs IPAddress and NetworkType)
+    Domain        = $true   # under Signed In As
+    DiskDetail    = $true   # under Free Disk Space: "of X GB (Y% free)"
+    BootTime      = $true   # under Uptime: "Since ..."
+}
 ```
+
+Set a line to `$false` to hide it.
+
+- `IPAddress` and `SSID` are off by default, because the lock screen is visible to anyone at the PC. Turning on `IPAddress` shows LAN or WLAN; the Wi-Fi name also needs `SSID = $true`.
+- Hiding a card also hides its sub-text. The remaining cards re-centre, and left-side lines move up to close the gap.
+- A hidden IP address, SSID or AD description isn't looked up.
+- A deleted or misspelt switch counts as off.
+- After changing a switch, run `-Install` again on that PC. To push it through Intune or SCCM, bump the version too (see Updating). The new image shows the next time the screen locks after a run.
 
 Layout (positions, sizes, colours) is in the `#region Render` block. The service desk block position is `$ly`, card size is `$cw` / `$ch`.
 
 ## How it works
 
-1. Reads data: hostname, AD description (ADSI, no RSAT), user, IP, LAN/WLAN and SSID, disk, uptime.
+1. Reads data: hostname, AD description (ADSI, no RSAT), user, disk, uptime, and the IP, LAN/WLAN and SSID if switched on.
 2. Finds the signed-in user's wallpaper from their registry hive and renders a PNG at screen resolution to `C:\ProgramData\LockInfo\lock_<timestamp>.png`.
 3. Applies it via the Personalization policy and PersonalizationCSP registry values.
 4. Scheduled task `LockScreenInfo` (SYSTEM) runs at startup, at logon and every 15 minutes.
@@ -123,7 +153,7 @@ Assign as **Required** to a device group (this is a device-context app).
 ## Updating
 
 1. Edit `Set-LockScreenInfo.ps1`.
-2. Bump the version line (currently `# ScriptVersion: 1.2`) and `$RequiredVersion` in `Detection-Script.ps1` to match.
+2. Bump the version line (currently `# ScriptVersion: 1.2.1`) and `$RequiredVersion` in `Detection-Script.ps1` to match.
 3. Re-package and upload the new `.intunewin` (or update SCCM content). Devices fail detection on the old version and reinstall.
 
 ## Troubleshooting
@@ -133,7 +163,8 @@ Assign as **Required** to a device group (this is a device-context app).
 | Default or Spotlight image still shows | Edition (must be Enterprise/Education); Settings > Personalization > Lock screen set to Picture; conflicting GPO/Intune policy; reboot once |
 | PNG exists but registry keys missing | The Apply region didn't run. Re-run the whole saved file elevated and check for red errors |
 | `-Install` throws "Save the script to a file" | Running from an unsaved ISE tab. Save first |
-| Cards show one character each | Old script version; `$cards` must use the leading-comma `,@(...)` form (already fixed here) |
+| A card or line is missing | Its switch in `$Show` is `$false`, deleted or misspelt. `IPAddress` and `SSID` are off by default |
+| Cards show one character each | Old script version (already fixed here) |
 | WLAN shown without SSID | Windows 11 24H2+ hides SSID without Location services as SYSTEM. Enable Location services, or switch to reading the SSID from the WLAN profile |
 | AD description blank | PC not domain-joined or DC unreachable at run time. It fills in on the next run |
 | Uptime looks wrong | Fast Startup counts from the last full boot. `powercfg /h off` disables it |
@@ -154,5 +185,5 @@ Get-ScheduledTask -TaskName LockScreenInfo | Get-ScheduledTaskInfo
 
 ## Notes
 
-- Test the WLAN path on a physical laptop; VMs are typically wired.
+- If you switch on `IPAddress`, test the WLAN path on a physical laptop; VMs are typically wired.
 - If you deploy via GPO or SCCM, consider code-signing the scripts so you can use `AllSigned` instead of `Bypass`.

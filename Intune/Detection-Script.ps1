@@ -1,6 +1,6 @@
 # Intune custom detection script. Detected = exit 0 AND something written to STDOUT.
 # Paste into the app's detection rule (not packaged in the .intunewin).
-$RequiredVersion = '1.2'   # must match "# ScriptVersion: 1.2" in Set-LockScreenInfo.ps1; bump to push updates
+$RequiredVersion = '1.2.1'   # must match "# ScriptVersion: 1.2.1" in Set-LockScreenInfo.ps1; bump to push updates
 $file = 'C:\ProgramData\LockInfo\Set-LockScreenInfo.ps1'
 
 try {
